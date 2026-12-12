@@ -132,11 +132,11 @@ class BukkitSchedulerAdapter(private val plugin: JavaPlugin) : SchedulerAdapter 
             val scheduler = globalScheduler ?: return null
 
             invoke(globalRunAtFixedRateConsumer, scheduler, plugin, Consumer<Any> { task.run() }, intervalTicks, intervalTicks)?.let {
-                return FoliaTaskHandle(it)
+                return FoliaTaskHandle(it, plugin)
             }
 
             invoke(globalRunAtFixedRateRunnable, scheduler, plugin, task, intervalTicks, intervalTicks)?.let {
-                return FoliaTaskHandle(it)
+                return FoliaTaskHandle(it, plugin)
             }
 
             return null
@@ -212,12 +212,14 @@ class BukkitSchedulerAdapter(private val plugin: JavaPlugin) : SchedulerAdapter 
         }
     }
 
-    private class FoliaTaskHandle(private val task: Any) : TaskHandle {
+    private class FoliaTaskHandle(private val task: Any, private val plugin: Plugin) : TaskHandle {
         override fun cancel() {
             try {
-                task::class.java.getMethod("cancel").invoke(task)
-            } catch (_: Throwable) {
-                // Ignore cancellation failures.
+                // Paper's GlobalScheduledTask implementation is package-private.
+                Class.forName("io.papermc.paper.threadedregions.scheduler.ScheduledTask")
+                    .getMethod("cancel").invoke(task)
+            } catch (e: ReflectiveOperationException) {
+                plugin.logger.warning("Could not cancel scheduled task (${e.javaClass.simpleName})")
             }
         }
     }

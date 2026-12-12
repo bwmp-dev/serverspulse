@@ -2,10 +2,12 @@ package com.serverspulse.agent.bukkit
 
 import com.serverspulse.agent.api.CommandSender
 import com.serverspulse.agent.core.AgentRuntime
+import com.serverspulse.agent.core.collector.ServerSignals
 import com.serverspulse.agent.core.command.ConsoleCommandRunner
 import org.bukkit.Bukkit
 import org.bukkit.command.Command
 import org.bukkit.command.CommandExecutor
+import org.bukkit.entity.Player
 import org.bukkit.plugin.java.JavaPlugin
 import java.io.File
 
@@ -44,6 +46,7 @@ class ServersPulsePlugin : JavaPlugin(), CommandExecutor {
 
         // Wire the /serverspulse command (declared in plugin.yml) to the shared handler
         getCommand("serverspulse")?.setExecutor(this)
+        getCommand("reportlag")?.setExecutor(this)
 
         // Register player join/leave event listener
         server.pluginManager.registerEvents(
@@ -61,6 +64,9 @@ class ServersPulsePlugin : JavaPlugin(), CommandExecutor {
         server.pluginManager.registerEvents(platformAdapter.activityTracker, this)
 
         runtime.start()
+        val signals = BukkitSignals(this, runtime, schedulerAdapter)
+        server.pluginManager.registerEvents(signals, this)
+        signals.start()
     }
 
     override fun onDisable() {
@@ -75,6 +81,20 @@ class ServersPulsePlugin : JavaPlugin(), CommandExecutor {
         label: String,
         args: Array<String>
     ): Boolean {
+        if (command.name.equals("reportlag", ignoreCase = true)) {
+            if (sender !is Player) {
+                sender.sendMessage("Only a player can report lag.")
+                return true
+            }
+            if (args.isNotEmpty()) return false
+            sender.sendMessage(when (runtime.signals?.reportLag(sender.uniqueId)) {
+                ServerSignals.Result.QUEUED -> "Lag report queued for staff. No player details were included."
+                ServerSignals.Result.COOLDOWN -> "Please wait a minute between lag reports."
+                ServerSignals.Result.BUSY -> "The report queue is full. Please try again in a minute."
+                null -> "Lag reporting is unavailable until the server is connected."
+            })
+            return true
+        }
         return runtime.commandHandler.execute(BukkitCommandSender(sender), args)
     }
 

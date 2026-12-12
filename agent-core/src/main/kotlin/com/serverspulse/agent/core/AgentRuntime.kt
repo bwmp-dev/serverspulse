@@ -6,6 +6,7 @@ import com.serverspulse.agent.api.dto.PlayerExtensionsPayload
 import com.serverspulse.agent.api.dto.PlayerSessionMetricsPayload
 import com.serverspulse.agent.api.dto.PlayerSwitchPayload
 import com.serverspulse.agent.core.collector.NetworkSwitchBuffer
+import com.serverspulse.agent.core.collector.ServerSignals
 import com.serverspulse.agent.core.collector.SessionTracker
 import com.serverspulse.agent.core.collector.SnapshotAssembler
 import com.serverspulse.agent.core.command.CommandDispatcher
@@ -15,6 +16,8 @@ import com.serverspulse.agent.core.command.SparkHandler
 import com.serverspulse.agent.core.config.AgentConfig
 import com.serverspulse.agent.core.config.ConfigLoader
 import com.serverspulse.agent.core.geo.GeolocationService
+import com.serverspulse.agent.core.transport.SnapshotPacer
+import com.serverspulse.agent.core.transport.SnapshotThrottle
 import com.serverspulse.agent.core.transport.TransportClient
 import java.io.File
 import java.net.InetAddress
@@ -70,6 +73,10 @@ class AgentRuntime(
     @Volatile
     private var running = false
 
+    @Volatile
+    var signals: ServerSignals? = null
+        private set
+
     /**
      * Shared command handler for the agent command.
      * Platforms should route their native command events to this handler.
@@ -85,7 +92,24 @@ class AgentRuntime(
 
         // Load config
         config = ConfigLoader.load(platform.dataFolder(), logger)
+        logger.configureDebugLogging(config.debug)
         val errors = config.validate()
+        if (config.apiKey.isBlank() && errors.size == 1) {
+            val build = TransportClient.releasePlatformKey(platform.platformId, platform.mcVersion)
+            val query = if (build == "bungeecord" || build == "waterfall") "" else "?platform=$build"
+            val setup = if (config.backendUrl.trimEnd('/') == AgentConfig.DEFAULT_BACKEND_URL) {
+                "https://serverspulse.com/dashboard/servers/new/$query"
+            } else {
+                "your configured backend's dashboard"
+            }
+            logger.info("Waiting for registration. Get a one-time code from $setup")
+            if (build == "minestom") {
+                logger.info("Pass register and the code to ServersPulseMinestom.executeConsoleCommand on your agent instance.")
+            } else {
+                logger.info("Run /${platform.commandLabel} register <code> to start monitoring.")
+            }
+            return
+        }
         if (errors.isNotEmpty()) {
             errors.forEach { logger.error(it) }
             logger.error("ServersPulse agent disabled due to config errors.")
@@ -128,6 +152,7 @@ class AgentRuntime(
     fun stop() {
         val wasRunning = running
         ServersPulse.setRunning(false)
+        signals = null
         running = false
         collectionTask?.cancel()
         collectionTask = null
@@ -162,6 +187,8 @@ class AgentRuntime(
         }
 
         // Stop current collection
+        signals = null
+        ServersPulse.setRunning(false)
         collectionTask?.cancel()
         collectionTask = null
         sessionTracker?.clear()
@@ -178,6 +205,7 @@ class AgentRuntime(
         }
 
         config = newConfig
+        logger.configureDebugLogging(config.debug)
         transport = TransportClient(
             backendUrl = config.backendUrl,
             apiKey = config.apiKey,
@@ -354,24 +382,26 @@ class AgentRuntime(
     }
 
     private fun startCollectionLoop() {
-        val intervalTicks = config.intervalSeconds.toLong() * 20L
+        val pacer = SnapshotPacer(config.intervalSeconds)
+        val source = ServerSignals(config, ConfigLoader.resolveDataFolder(platform.dataFolder()))
+        val client = transport
         ServersPulse.setRunning(true)
+        signals = source
         running = true
-        collectionTask = platform.scheduler().scheduleRepeating(intervalTicks, Runnable {
-            collectAndSend()
+        // Wall-clock pacing works even if a server is catching up on ticks.
+        // A callback left behind by a reload must never drain the new queue.
+        collectionTask = platform.scheduler().scheduleRepeating(20L, Runnable {
+            if (running && signals === source && pacer.tryBegin()) collectAndSend(source, client, pacer)
         })
     }
 
     /**
      * Collect a snapshot on the main thread, then send it async.
      */
-    private fun collectAndSend() {
-        if (!running) return
-
+    private fun collectAndSend(source: ServerSignals, client: TransportClient, pacer: SnapshotPacer) {
         try {
             // Assemble snapshot on main thread (safe world access)
             var snapshot = assembler.assemble().copy(
-                customTelemetry = ServersPulse.drain(),
                 bootId = PROCESS_BOOT_ID,
                 processStartedAt = PROCESS_STARTED_AT,
                 network = config.network.takeIf { it.isNotBlank() }
@@ -393,34 +423,52 @@ class AgentRuntime(
 
             val extensionFlush = collectExtensions()
             val switchFlush = switchBuffer.drain(SWITCH_FLUSH_LIMIT)
+            val currentIdentity = identity
+            val dispatcher = backendCommandDispatcher
+            val batch = pacer.batch {
+                synchronized(ServersPulse) {
+                    if (signals === source) source.appendTo(ServersPulse.drain()) else null
+                }
+            }
+            snapshot = snapshot.copy(customTelemetry = batch)
 
             // Send on async thread to avoid blocking the server
             platform.scheduler().runAsync(Runnable {
+                if (signals !== source) return@Runnable
+                var throttle: SnapshotThrottle? = null
                 try {
                     if (sessionFlush.isNotEmpty()) {
-                        transport.sendPlayerSessions(sessionFlush.map { it.copy(playerUuid = playerId(it.playerUuid)) })
+                        client.sendPlayerSessions(sessionFlush.map { it.copy(playerUuid = currentIdentity?.uuid(it.playerUuid) ?: it.playerUuid) })
                     }
                     if (switchFlush.isNotEmpty()) {
-                        transport.sendPlayerSwitches(switchFlush)
+                        client.sendPlayerSwitches(switchFlush)
                     }
                     if (extensionFlush != null) {
-                        transport.sendPlayerExtensions(extensionFlush)
+                        client.sendPlayerExtensions(extensionFlush)
                     }
                     geolocation?.ensureCurrent()
-                    val response = transport.sendSnapshot(snapshot)
-                    if (response?.status == "accepted" && claimCommandSequence(requestSequence)) {
-                        backendCommandDispatcher.dispatch(response.commands ?: emptyList())
+                    if (signals !== source) return@Runnable
+                    val result = client.submitSnapshot(snapshot)
+                    throttle = result?.throttle
+                    val response = result?.response
+                    if (signals === source && response?.status == "accepted" && claimCommandSequence(requestSequence)) {
+                        dispatcher.dispatch(response.commands ?: emptyList())
                     }
-                    if (config.debug) {
+                    if (config.debug && response?.status == "accepted") {
                         logger.debug("Snapshot sent: tps=${snapshot.tps}, " +
                             "players=${snapshot.onlinePlayers}, " +
                             "memory=${snapshot.memoryUsedMB}/${snapshot.memoryMaxMB}MB")
                     }
                 } catch (e: Exception) {
                     logger.error("Failed to send snapshot", e)
+                } finally {
+                    if (!pacer.finish(batch, throttle)) {
+                        logger.warn("Ingest rate limit persisted after three retries. Dropping custom telemetry batch.")
+                    }
                 }
             })
         } catch (e: Exception) {
+            pacer.finish(null, null)
             logger.error("Failed to collect snapshot", e)
         }
     }

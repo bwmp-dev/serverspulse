@@ -17,6 +17,8 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 
+internal data class SnapshotResult(val response: IngestResponse, val throttle: SnapshotThrottle? = null)
+
 /**
  * HTTP transport for communicating with the ServersPulse backend.
  * Handles JSON serialization, API key auth, and retry with exponential backoff.
@@ -30,6 +32,7 @@ class TransportClient(
     companion object {
         private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
         private const val INGEST_PATH = "/api/v1/ingest"
+        private val PLAN_INTERVAL = Regex("""one submission every ([0-9]{1,4})s""")
         private const val AGENT_INFO_PATH = "/api/v1/ingest/agent-info"
         private const val SPARK_RESULT_PATH = "/api/v1/ingest/spark-result"
         private const val PLAYER_EVENT_PATH = "/api/v1/ingest/player-event"
@@ -58,6 +61,21 @@ class TransportClient(
         private data class ReleaseResponse(val version: String?, val artifacts: List<ReleaseArtifact>?)
 
         private data class ReleaseArtifact(val platform: String?, val mcVersion: String?)
+
+        internal fun releasePlatformKey(platformId: String, mcVersion: String): String {
+            val raw = platformId.trim().lowercase()
+            return when {
+                raw.contains("minestom") -> "minestom"
+                raw == "velocity-v4" || (raw == "velocity" && mcVersion.startsWith("4.")) -> "velocity-v4"
+                raw.contains("velocity") -> "velocity"
+                raw.contains("waterfall") -> "waterfall"
+                raw.contains("bungee") -> "bungeecord"
+                raw.contains("neoforge") -> "neoforge"
+                raw.contains("forge") -> "forge"
+                raw.contains("fabric") -> "fabric"
+                else -> "bukkit"
+            }
+        }
 
         /**
          * Exchanges a one-time registration code for a permanent API key.
@@ -153,7 +171,9 @@ class TransportClient(
      *
      * @return the parsed [IngestResponse], or null if all retries failed
      */
-    fun sendSnapshot(snapshot: ServerSnapshot): IngestResponse? {
+    fun sendSnapshot(snapshot: ServerSnapshot): IngestResponse? = submitSnapshot(snapshot)?.response
+
+    internal fun submitSnapshot(snapshot: ServerSnapshot): SnapshotResult? {
         val json = gson.toJson(snapshot)
         val url = backendUrl.trimEnd('/') + INGEST_PATH
         return postWithRetry(url, json)
@@ -329,7 +349,7 @@ class TransportClient(
                     return UpdateCheckResult(false, null, "release payload missing version")
                 }
 
-                val targetPlatform = mapPlatformToReleaseKey(if (platformId == "velocity" && mcVersion.startsWith("4.")) "velocity-v4" else platformId)
+                val targetPlatform = releasePlatformKey(platformId, mcVersion)
                 val hasCompatibleArtifact = release.artifacts.orEmpty().any { artifact ->
                     val artifactPlatform = artifact.platform?.trim()?.lowercase().orEmpty()
                     if (artifactPlatform != targetPlatform) {
@@ -348,21 +368,6 @@ class TransportClient(
             }
         } catch (e: Exception) {
             UpdateCheckResult(false, null, "release check failed: ${e.message}")
-        }
-    }
-
-    private fun mapPlatformToReleaseKey(platformId: String): String {
-        val raw = platformId.trim().lowercase()
-        return when {
-            raw.contains("minestom") -> "minestom"
-            raw == "velocity-v4" -> "velocity-v4"
-            raw.contains("velocity") -> "velocity"
-            raw.contains("waterfall") -> "waterfall"
-            raw.contains("bungee") -> "bungeecord"
-            raw.contains("neoforge") -> "neoforge"
-            raw.contains("forge") -> "forge"
-            raw.contains("fabric") -> "fabric"
-            else -> "bukkit"
         }
     }
 
@@ -499,13 +504,15 @@ class TransportClient(
         }
     }
 
-    private fun postWithRetry(url: String, json: String): IngestResponse? {
+    @Volatile private var closed = false
+
+    private fun postWithRetry(url: String, json: String): SnapshotResult? {
         var attempt = 0
-        while (true) {
+        while (!closed) {
             try {
-                val result = doPost(url, json)
-                if (result != null) return result
+                return doPost(url, json)
             } catch (e: IOException) {
+                if (closed) return null
                 logger.debug("Ingest attempt $attempt failed: ${e.message}")
             }
 
@@ -523,9 +530,10 @@ class TransportClient(
                 return null
             }
         }
+        return null
     }
 
-    private fun doPost(url: String, json: String): IngestResponse? {
+    private fun doPost(url: String, json: String): SnapshotResult {
         val body = json.toRequestBody(JSON_MEDIA)
         val request = Request.Builder()
             .url(url)
@@ -535,9 +543,23 @@ class TransportClient(
             .build()
 
         httpClient.newCall(request).execute().use { response ->
+            if (response.code == 429) {
+                // Retry-After is the remaining cooldown. The hosted service also tells
+                // us the full plan interval in its error message.
+                val retry = response.header("Retry-After")?.trim()?.toIntOrNull()?.coerceIn(1, 3600)
+                val message = try {
+                    response.peekBody(1024).string()
+                } catch (e: IOException) {
+                    logger.debug("Could not read ingest rate limit details")
+                    ""
+                }
+                val minimum = PLAN_INTERVAL.find(message)?.groupValues?.get(1)?.toIntOrNull()?.coerceIn(1, 3600)
+                logger.warn("Snapshot rate limited (429). Deferring ingestion.")
+                return SnapshotResult(IngestResponse("error", null), SnapshotThrottle(retry, minimum))
+            }
             if (!response.isSuccessful) {
                 val errorBody = response.body.string().ifBlank { "no body" }
-                logger.debug("Ingest returned ${response.code}: $errorBody")
+                if (response.code >= 500) logger.warn("Ingest returned ${response.code}: $errorBody")
                 // Don't retry on 4xx client errors (bad key, validation failures)
                 if (response.code in 400..499) {
                     if (response.code == 401 || response.code == 403) {
@@ -545,21 +567,23 @@ class TransportClient(
                     } else {
                         logger.warn("Ingest rejected (${response.code}): $errorBody")
                     }
-                    return IngestResponse(status = "error", commands = null)
+                    return SnapshotResult(IngestResponse(status = "error", commands = null))
                 }
-                throw IOException("Server returned ${response.code}")
+                // The next scheduled snapshot respects the plan quota; an immediate retry does not.
+                return SnapshotResult(IngestResponse(status = "error", commands = null))
             }
 
             val responseBody = response.body.string()
             if (responseBody.isBlank()) {
-                return IngestResponse(status = "accepted", commands = null)
+                return SnapshotResult(IngestResponse(status = "accepted", commands = null))
             }
-            return try {
-                gson.fromJson(responseBody, IngestResponse::class.java)
+            val result = try {
+                gson.fromJson(responseBody, IngestResponse::class.java) ?: IngestResponse("accepted", null)
             } catch (e: Exception) {
                 logger.debug("Failed to parse ingest response: ${e.message}")
                 IngestResponse(status = "accepted", commands = null)
             }
+            return SnapshotResult(result)
         }
     }
 
@@ -567,6 +591,8 @@ class TransportClient(
      * Cleanly shuts down the HTTP client, releasing resources.
      */
     fun shutdown() {
+        closed = true
+        httpClient.dispatcher.cancelAll()
         httpClient.dispatcher.executorService.shutdown()
         httpClient.connectionPool.evictAll()
     }

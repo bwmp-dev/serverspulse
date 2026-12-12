@@ -95,8 +95,8 @@ export function configureServerPort(serverDir, port) {
   fs.writeFileSync(filePath, `${lines.join("\n")}\n`, "utf8");
 }
 
-export async function fetchJson(url) {
-  const response = await fetch(url);
+export async function fetchJson(url, options) {
+  const response = await fetch(url, options);
   if (!response.ok) {
     throw new Error(`Request failed (${response.status}) for ${url}`);
   }

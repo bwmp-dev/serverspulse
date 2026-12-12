@@ -41,6 +41,26 @@ class ConfigLoaderTest {
         } finally { folder.deleteRecursively() }
     }
 
+    @Test fun signalSettingsAreExplicitAndValidateLimits() {
+        val folder = Files.createTempDirectory("sp-signals").toFile()
+        try {
+            val file = folder.resolve("config.yml")
+            fun load(text: String): AgentConfig {
+                file.writeText("api-key: fixture\n$text")
+                return ConfigLoader.load(folder, logger, emptyMap(), emptyMap())
+            }
+            val enabled = load("chunk-heatmap: true\ntrack-server-changes: true\nbackup-max-age-hours: 24\nfirst-session-minutes: [1, 6]")
+            assertTrue(enabled.chunkHeatmap && enabled.trackServerChanges)
+            assertEquals(24, enabled.backupMaxAgeHours)
+            assertEquals(listOf(1, 6), enabled.firstSessionMinutes)
+            assertTrue(enabled.validate().isEmpty())
+            assertTrue(load("first-session-minutes: []").firstSessionMinutes.isEmpty())
+            assertTrue(load("first-session-minutes: [0]").validate().isNotEmpty())
+            assertTrue(load("first-session-minutes: [5, 5]").validate().isNotEmpty())
+            assertTrue(load("backup-max-age-hours: -1").validate().isNotEmpty())
+        } finally { folder.deleteRecursively() }
+    }
+
     @Test fun networkOverrideOrder() {
         val folder = Files.createTempDirectory("sp-network").toFile()
         try {

@@ -5,6 +5,7 @@ on:
     branches: [main]
 
 permissions:
+  packages: write
   contents: write
   issues: write
   pull-requests: write
@@ -52,6 +53,12 @@ jobs:
 
       - name: Build release artifacts
         run: ./gradlew build --no-daemon
+
+      - name: Publish Minestom library
+        env:
+          GITHUB_ACTOR: ${{ github.actor }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: ./gradlew :platform-minestom:publishMinestomPublicationToGitHubPackagesRepository --no-daemon
 
       - name: Attach artifacts to the release
         env:

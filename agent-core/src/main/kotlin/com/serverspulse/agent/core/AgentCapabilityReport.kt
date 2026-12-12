@@ -41,6 +41,10 @@ object AgentCapabilityReport {
         val capabilities = mutableListOf<String>()
         val caps = platform.capabilities
 
+        // Explicit opt-out distinguishes a disabled handler from an older agent with unknown settings.
+        capabilities.add(if (config.allowBackendSparkProfiling) "spark_profile_opt_in" else "spark_profile_opt_out")
+        capabilities.add("snapshot_interval_seconds=${config.intervalSeconds}")
+
         if (config.collectPlayerData && config.collectPlayerMetrics) {
             if (caps.supportsPlayerPing) capabilities.add(PLAYER_PING)
             if (caps.supportsClientBrand) capabilities.add(CLIENT_BRAND)

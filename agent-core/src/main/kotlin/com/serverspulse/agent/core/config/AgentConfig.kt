@@ -44,7 +44,12 @@ data class AgentConfig(
     val geolocationEnabled: Boolean = false,
 
     /** How often mirrored plugin state (rank, balance, punishments) is sent. */
-    val extensionFlushSeconds: Int = DEFAULT_EXTENSION_FLUSH_SECONDS
+    val extensionFlushSeconds: Int = DEFAULT_EXTENSION_FLUSH_SECONDS,
+
+    val chunkHeatmap: Boolean = false,
+    val trackServerChanges: Boolean = false,
+    val backupMaxAgeHours: Int = 0,
+    val firstSessionMinutes: List<Int> = DEFAULT_FIRST_SESSION_MINUTES
 ) {
     companion object {
         const val DEFAULT_BACKEND_URL = "https://api.serverspulse.com"
@@ -57,6 +62,7 @@ data class AgentConfig(
         const val MIN_SESSION_FLUSH_SECONDS = 60
         const val DEFAULT_EXTENSION_FLUSH_SECONDS = 900
         const val MIN_EXTENSION_FLUSH_SECONDS = 300
+        val DEFAULT_FIRST_SESSION_MINUTES = listOf(1, 5, 15, 30)
     }
 
     fun validate(): List<String> {
@@ -81,6 +87,13 @@ data class AgentConfig(
         }
         if (extensionFlushSeconds < MIN_EXTENSION_FLUSH_SECONDS) {
             errors.add("extension-flush-seconds must be at least $MIN_EXTENSION_FLUSH_SECONDS")
+        }
+        if (backupMaxAgeHours !in 0..8760) {
+            errors.add("backup-max-age-hours must be 0 (disabled) or between 1 and 8760 hours")
+        }
+        if (firstSessionMinutes.size > 10 || firstSessionMinutes.any { it !in 1..1440 } ||
+            firstSessionMinutes.distinct().size != firstSessionMinutes.size) {
+            errors.add("first-session-minutes must be a list of at most 10 different whole minutes from 1 to 1440")
         }
         return errors
     }

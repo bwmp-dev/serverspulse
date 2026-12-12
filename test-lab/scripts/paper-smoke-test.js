@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 
 import fs from "node:fs";
+import { createHash } from "node:crypto";
 import os from "node:os";
 import path from "node:path";
 import {
@@ -14,7 +15,6 @@ import {
   configureServerPort,
   randomServerPort,
   fetchJson,
-  downloadFile,
   parseTimeout
 } from "./smoke-common.js";
 
@@ -30,17 +30,49 @@ const usageText = [
   ""
 ].join("\n");
 
-async function resolveLatestPaperBuild(mcVersion) {
-  const url = `https://api.papermc.io/v2/projects/paper/versions/${mcVersion}/builds`;
-  const payload = await fetchJson(url);
-  const builds = Array.isArray(payload.builds) ? payload.builds : [];
-  const defaults = builds.filter((entry) => entry.channel === "default").map((entry) => Number(entry.build));
-  const candidates = defaults.length > 0 ? defaults : builds.map((entry) => Number(entry.build));
-  const valid = candidates.filter((value) => Number.isFinite(value));
-  if (valid.length === 0) {
-    throw new Error(`No Paper builds found for Minecraft ${mcVersion}`);
+const paperRequest = {
+  headers: { "User-Agent": "ServersPulseTestLab/0.1.0 (https://github.com/bwmp-dev/serverspulse)" }
+};
+
+async function preparePaperJar(serverDir, mcVersion, requestedBuild) {
+  const jarPath = (id) => path.join(serverDir, `paper-${mcVersion}-${id}.jar`);
+  if (requestedBuild) {
+    if (!/^\d+$/.test(requestedBuild)) throw new Error("Invalid Paper build number");
+    if (fs.existsSync(jarPath(requestedBuild))) {
+      return { paperJar: jarPath(requestedBuild), paperBuild: requestedBuild };
+    }
   }
-  return String(Math.max(...valid));
+
+  const url = `https://fill.papermc.io/v3/projects/paper/versions/${encodeURIComponent(mcVersion)}/builds`;
+  let build;
+  if (requestedBuild) {
+    build = await fetchJson(`${url}/${requestedBuild}`, paperRequest);
+  } else {
+    const builds = await fetchJson(url, paperRequest);
+    build = builds.find((entry) => entry.channel === "STABLE") ?? builds[0];
+  }
+  const download = build?.downloads?.["server:default"];
+  if (!Number.isInteger(build?.id) || !download?.url?.startsWith("https://fill-data.papermc.io/") || !download.checksums?.sha256) {
+    throw new Error(`No Paper server download found for Minecraft ${mcVersion}`);
+  }
+
+  const paperJar = jarPath(build.id);
+  const cached = fs.existsSync(paperJar);
+  let bytes;
+  if (cached) {
+    bytes = fs.readFileSync(paperJar);
+  } else {
+    process.stdout.write(`Downloading Paper server: ${download.name}\n`);
+    const response = await fetch(download.url, paperRequest);
+    if (!response.ok) throw new Error(`Paper download failed (${response.status})`);
+    bytes = Buffer.from(await response.arrayBuffer());
+  }
+  const hash = createHash("sha256").update(bytes).digest("hex");
+  if (hash !== download.checksums.sha256) {
+    throw new Error(`Paper server checksum mismatch for ${paperJar}`);
+  }
+  if (!cached) fs.writeFileSync(paperJar, bytes);
+  return { paperJar, paperBuild: build.id };
 }
 
 async function main() {
@@ -71,11 +103,8 @@ async function main() {
 
   let server;
   try {
-    let paperBuild = args["paper-build"];
-    if (!paperBuild) {
-      process.stdout.write(`Resolving latest Paper build for ${minecraftVersion}\n`);
-      paperBuild = await resolveLatestPaperBuild(minecraftVersion);
-    }
+    ensureDir(serverDir);
+    const { paperJar, paperBuild } = await preparePaperJar(serverDir, minecraftVersion, args["paper-build"]);
 
     process.stdout.write(`Preparing Paper smoke test for MC ${minecraftVersion} / build ${paperBuild}\n`);
 
@@ -85,16 +114,6 @@ async function main() {
     writeEula(serverDir);
     const serverPort = randomServerPort();
     configureServerPort(serverDir, serverPort);
-
-    const paperJar = path.join(serverDir, `paper-${minecraftVersion}-${paperBuild}.jar`);
-    const paperUrl = `https://api.papermc.io/v2/projects/paper/versions/${minecraftVersion}/builds/${paperBuild}/downloads/paper-${minecraftVersion}-${paperBuild}.jar`;
-
-    if (fs.existsSync(paperJar)) {
-      process.stdout.write(`Reusing cached Paper server jar: ${paperJar}\n`);
-    } else {
-      process.stdout.write(`Downloading Paper server: ${paperUrl}\n`);
-      await downloadFile(paperUrl, paperJar);
-    }
 
     process.stdout.write(`Starting server on port ${serverPort}\n`);
     server = new LoggedServer({ serverDir, logPath });

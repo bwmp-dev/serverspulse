@@ -55,14 +55,17 @@ internal class MinestomPlatformAdapter(
             override fun currentWorld(): String? = player.instance?.uuid?.toString()
         }
     }
-    override fun logger(): LoggerAdapter = object : LoggerAdapter {
+    private val logger = object : LoggerAdapter {
+        @Volatile private var debugEnabled = false
+        override fun configureDebugLogging(enabled: Boolean) { debugEnabled = enabled }
         private val log = java.util.logging.Logger.getLogger("ServersPulse")
         override fun info(message: String) = log.info(message)
         override fun warn(message: String) = log.warning(message)
         override fun error(message: String) = log.severe(message)
         override fun error(message: String, throwable: Throwable) = log.log(java.util.logging.Level.SEVERE, message, throwable)
-        override fun debug(message: String) = log.fine(message)
+        override fun debug(message: String) { if (debugEnabled) log.info("[debug] $message") }
     }
+    override fun logger(): LoggerAdapter = logger
     override fun registerCommands(registry: CommandRegistry) = Unit
     override fun dataFolder(): File = options.dataFolder
 }

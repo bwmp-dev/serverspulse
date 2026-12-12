@@ -17,6 +17,22 @@ class MinestomSnapshotTest {
             val instance = MinecraftServer.getInstanceManager().createInstanceContainer()
             instance.loadChunk(0, 0).join()
             val adapter = MinestomPlatformAdapter(ServersPulseMinestom.Options(folder, 100), executor)
+            val messages = mutableListOf<String>()
+            val log = java.util.logging.Logger.getLogger("ServersPulse")
+            val handler = object : java.util.logging.Handler() {
+                override fun publish(record: java.util.logging.LogRecord) { messages.add(record.message) }
+                override fun flush() {}
+                override fun close() {}
+            }
+            log.addHandler(handler)
+            try {
+                adapter.logger().debug("hidden")
+                adapter.logger().configureDebugLogging(true)
+                adapter.logger().debug("visible")
+                adapter.logger().configureDebugLogging(false)
+                adapter.logger().debug("hidden again")
+                assertEquals(listOf("[debug] visible"), messages)
+            } finally { log.removeHandler(handler) }
             adapter.timing.recordTickDurationNanos(2_500_000)
             val snapshot = SnapshotAssembler(adapter).assemble()
             assertEquals("minestom", snapshot.platform)

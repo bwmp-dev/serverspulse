@@ -80,7 +80,7 @@ val bootstrapMappedForgeJars by tasks.registering(Exec::class) {
     }
 
     workingDir = setupDir
-    val wrapper = if (System.getProperty("os.name").startsWith("Windows")) "gradlew.bat" else "./gradlew"
+    val wrapper = if (System.getProperty("os.name").startsWith("Windows")) setupDir.resolve("gradlew.bat").absolutePath else "./gradlew"
 
     doFirst {
         logger.lifecycle(

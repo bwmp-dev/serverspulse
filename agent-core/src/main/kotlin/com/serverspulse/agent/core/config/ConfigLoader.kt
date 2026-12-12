@@ -57,6 +57,20 @@ object ConfigLoader {
         # punishments) is sent, in seconds. Nothing is sent when none of those
         # plugins is installed.
         extension-flush-seconds: 900
+
+        # Bukkit / Paper only. Heatmaps share sampled chunk coordinates.
+        # Change tracking shares plugin names, versions and names of changed
+        # configuration files. File contents and fingerprints stay local.
+        chunk-heatmap: false
+        track-server-changes: false
+
+        # Have your backup job touch backup.complete in the agent directory
+        # after a successful backup. Set the maximum age in hours to monitor it.
+        backup-max-age-hours: 0
+
+        # Elapsed minutes in a new player's first session. Use [] to disable.
+        # Milestone and resource pack counts require player collection.
+        first-session-minutes: [1, 5, 15, 30]
     """.trimIndent()
 
     /**
@@ -117,7 +131,7 @@ object ConfigLoader {
         if (!configFile.exists()) {
             folder.mkdirs()
             FileWriter(configFile).use { it.write(DEFAULT_CONFIG_CONTENT) }
-            logger.info("Created default config.yml - please set your API key.")
+            logger.info("Created default config.yml.")
         }
 
         val fromFile = try {
@@ -143,7 +157,13 @@ object ConfigLoader {
                     ?: AgentConfig.DEFAULT_SESSION_FLUSH_SECONDS,
                 geolocationEnabled = (data["geolocation-enabled"] as? Boolean) ?: false,
                 extensionFlushSeconds = (data["extension-flush-seconds"] as? Number)?.toInt()
-                    ?: AgentConfig.DEFAULT_EXTENSION_FLUSH_SECONDS
+                    ?: AgentConfig.DEFAULT_EXTENSION_FLUSH_SECONDS,
+                chunkHeatmap = data["chunk-heatmap"] == true,
+                trackServerChanges = data["track-server-changes"] == true,
+                backupMaxAgeHours = data["backup-max-age-hours"]?.let { it as? Int ?: -1 } ?: 0,
+                firstSessionMinutes = data["first-session-minutes"]?.let { value ->
+                    (value as? List<*>)?.map { it as? Int ?: -1 } ?: listOf(-1)
+                } ?: AgentConfig.DEFAULT_FIRST_SESSION_MINUTES
             )
         } catch (e: Exception) {
             logger.error("Failed to load config.yml, using defaults", e)

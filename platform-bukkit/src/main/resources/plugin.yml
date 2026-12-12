@@ -20,6 +20,10 @@ api-version: '1.13'
 softdepend: [LuckPerms, Vault, Essentials, LiteBans]
 
 commands:
+  reportlag:
+    description: Mark a slowdown on the private server timeline without sending your identity
+    usage: /reportlag
+    permission: serverspulse.reportlag
   serverspulse:
     description: ServersPulse agent management
     usage: /serverspulse [register <code>|status|reload]
@@ -27,6 +31,9 @@ commands:
     aliases: [sp, pulse]
 
 permissions:
+  serverspulse.reportlag:
+    description: Allows players to report a slowdown
+    default: true
   serverspulse.admin:
     description: Allows access to ServersPulse admin commands
     default: op

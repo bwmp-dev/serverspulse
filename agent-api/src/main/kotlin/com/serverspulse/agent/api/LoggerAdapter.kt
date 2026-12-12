@@ -8,5 +8,6 @@ interface LoggerAdapter {
     fun warn(message: String)
     fun error(message: String)
     fun error(message: String, throwable: Throwable)
+    fun configureDebugLogging(enabled: Boolean) {}
     fun debug(message: String)
 }

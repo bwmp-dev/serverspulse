@@ -77,14 +77,14 @@ async function main() {
 
     const forgeJar = path.join(serverDir, `forge-${minecraftVersion}-${forgeVersion}.jar`);
     const forgeUniversalJar = path.join(serverDir, `forge-${minecraftVersion}-${forgeVersion}-universal.jar`);
-    const unixArgsPath = path.join(
+    const launchArgsPath = path.join(
       serverDir,
       "libraries",
       "net",
       "minecraftforge",
       "forge",
       `${minecraftVersion}-${forgeVersion}`,
-      "unix_args.txt"
+      process.platform === "win32" ? "win_args.txt" : "unix_args.txt"
     );
     const runScript = path.join(serverDir, "run.sh");
 
@@ -93,7 +93,7 @@ async function main() {
       const existingKey = fs.readFileSync(markerPath, "utf8").trim();
       if (
         existingKey === installKey &&
-        (fs.existsSync(runScript) || fs.existsSync(forgeJar) || fs.existsSync(forgeUniversalJar) || fs.existsSync(unixArgsPath))
+        (fs.existsSync(runScript) || fs.existsSync(forgeJar) || fs.existsSync(forgeUniversalJar) || fs.existsSync(launchArgsPath))
       ) {
         shouldInstall = false;
       }
@@ -116,12 +116,12 @@ async function main() {
       commandArgs = ["-Djline.terminal=dumb", "-Dcom.mojang.eula.agree=true", "-jar", forgeJar, "nogui"];
     } else if (fs.existsSync(forgeUniversalJar)) {
       commandArgs = ["-Djline.terminal=dumb", "-Dcom.mojang.eula.agree=true", "-jar", forgeUniversalJar, "nogui"];
-    } else if (fs.existsSync(unixArgsPath)) {
-      const relativeUnixArgs = path
-        .relative(serverDir, unixArgsPath)
+    } else if (fs.existsSync(launchArgsPath)) {
+      const relativeLaunchArgs = path
+        .relative(serverDir, launchArgsPath)
         .split(path.sep)
         .join("/");
-      commandArgs = ["-Djline.terminal=dumb", "-Dcom.mojang.eula.agree=true", `@${relativeUnixArgs}`, "nogui"];
+      commandArgs = ["-Djline.terminal=dumb", "-Dcom.mojang.eula.agree=true", `@${relativeLaunchArgs}`, "nogui"];
     } else if (fs.existsSync(runScript)) {
       command = resolveBashExecutable();
       commandArgs = [runScript, "nogui"];

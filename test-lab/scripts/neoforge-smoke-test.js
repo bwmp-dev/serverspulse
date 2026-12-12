@@ -76,21 +76,21 @@ async function main() {
     const installKey = `${minecraftVersion}|${neoforgeVersion}`;
 
     const serverJar = path.join(serverDir, `neoforge-${neoforgeVersion}-server.jar`);
-    const unixArgsPath = path.join(
+    const launchArgsPath = path.join(
       serverDir,
       "libraries",
       "net",
       "neoforged",
       "neoforge",
       neoforgeVersion,
-      "unix_args.txt"
+      process.platform === "win32" ? "win_args.txt" : "unix_args.txt"
     );
     const runScript = path.join(serverDir, "run.sh");
 
     let shouldInstall = true;
     if (fs.existsSync(markerPath)) {
       const existingKey = fs.readFileSync(markerPath, "utf8").trim();
-      if (existingKey === installKey && (fs.existsSync(runScript) || fs.existsSync(serverJar) || fs.existsSync(unixArgsPath))) {
+      if (existingKey === installKey && (fs.existsSync(runScript) || fs.existsSync(serverJar) || fs.existsSync(launchArgsPath))) {
         shouldInstall = false;
       }
     }
@@ -110,12 +110,12 @@ async function main() {
     let commandArgs;
     if (fs.existsSync(serverJar)) {
       commandArgs = ["-Djline.terminal=dumb", "-Dcom.mojang.eula.agree=true", "-jar", serverJar, "nogui"];
-    } else if (fs.existsSync(unixArgsPath)) {
-      const relativeUnixArgs = path
-        .relative(serverDir, unixArgsPath)
+    } else if (fs.existsSync(launchArgsPath)) {
+      const relativeLaunchArgs = path
+        .relative(serverDir, launchArgsPath)
         .split(path.sep)
         .join("/");
-      commandArgs = ["-Djline.terminal=dumb", "-Dcom.mojang.eula.agree=true", `@${relativeUnixArgs}`, "nogui"];
+      commandArgs = ["-Djline.terminal=dumb", "-Dcom.mojang.eula.agree=true", `@${relativeLaunchArgs}`, "nogui"];
     } else if (fs.existsSync(runScript)) {
       command = resolveBashExecutable();
       commandArgs = [runScript, "nogui"];
